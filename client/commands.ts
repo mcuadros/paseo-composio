@@ -1,6 +1,6 @@
 import type { PluginCleanup } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { appCommands, commandPrompt } from "../shared/commands";
+import { commandPrompt, orgCommands, type AppCommand } from "../shared/commands";
 import * as rpc from "../shared/composio";
 
 const refreshMs = 10 * 60_000;
@@ -11,39 +11,48 @@ export function refreshAppCommands() {
   refresh();
 }
 
-/** Registers `/gmail`, `/calendar`, … for the connected apps and follows connection changes. */
+/** What a registered command does; a change re-registers it. */
+const commandKey = ({ app, org }: AppCommand) =>
+  `${org?.slug ?? ""}:${org?.name ?? ""}:${app.slug}`;
+
+/**
+ * Registers `/gmail`, `/calendar`, … for the connected apps, `/<org>-gmail` for organizations
+ * other than the primary, and follows connection changes.
+ */
 export function addAppCommands(client: PluginClientContext) {
-  const registered = new Map<string, { slug: string; cleanup: PluginCleanup }>();
+  const registered = new Map<string, { key: string; cleanup: PluginCleanup }>();
   let stopped = false;
 
   async function sync() {
-    let toolkits;
+    let toolkits, orgs;
     try {
-      ({ toolkits } = await client.rpc(rpc.toolkits, {}));
+      ({ toolkits, orgs } = await client.rpc(rpc.toolkits, {}));
     } catch (error) {
       // Signed out or offline: keep the current commands and try again later.
       console.warn("Composio app commands not refreshed:", (error as Error).message);
       return;
     }
     if (stopped) return;
-    const wanted = new Map(appCommands(toolkits).map((command) => [command.name, command]));
+    const wanted = new Map(orgCommands(toolkits, orgs).map((command) => [command.name, command]));
     for (const [name, entry] of registered) {
-      if (wanted.get(name)?.app.slug === entry.slug) continue;
+      const command = wanted.get(name);
+      if (command && commandKey(command) === entry.key) continue;
       void entry.cleanup();
       registered.delete(name);
     }
-    for (const [name, { app }] of wanted) {
+    for (const [name, command] of wanted) {
       if (registered.has(name)) continue;
+      const { app, org } = command;
       try {
         const cleanup = client.addSlashCommand({
           name,
-          description: `Use ${app.name} through Composio`,
+          description: `Use ${app.name}${org ? ` in ${org.name}` : ""} through Composio`,
           argumentHint: "what to do",
           context: "agent",
           onSubmit: ({ paseo, agent, args }) =>
-            paseo.agents.ref(agent.id).send(commandPrompt(app, args)),
+            paseo.agents.ref(agent.id).send(commandPrompt(app, args, org)),
         });
-        registered.set(name, { slug: app.slug, cleanup });
+        registered.set(name, { key: commandKey(command), cleanup });
       } catch (error) {
         // Another plugin can own the same name; the other apps still get theirs.
         console.warn(`Composio command /${name} not added:`, (error as Error).message);

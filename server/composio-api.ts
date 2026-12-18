@@ -40,6 +40,11 @@ const sessionInfo = z.object({
   org_member: z.object({ email: z.string() }),
 });
 
+const organizationPage = z.object({
+  organizations: z.array(z.object({ id: z.string().min(1), name: z.string() })),
+  next_cursor: z.string().nullish(),
+});
+
 const consumerProject = z.object({
   project_nano_id: z.string().min(1),
   consumer_user_id: z.string().min(1),
@@ -147,7 +152,7 @@ export class ComposioApi {
     return session.status === "linked" && session.api_key ? session.api_key : null;
   }
 
-  /** Resolves a user API key to its organization and personal ("For You") project. */
+  /** Resolves a user API key to its default organization and its consumer project. */
   async resolveAccount(apiKey: string) {
     const info = sessionInfo.parse(
       await this.request("/api/v3.1/auth/session/info", {
@@ -155,22 +160,41 @@ export class ComposioApi {
       }),
     );
     const orgId = info.project.org.id;
+    return {
+      scope: { apiKey, orgId, ...(await this.resolveConsumerProject(apiKey, orgId)) },
+      email: info.org_member.email,
+      organization: info.project.org.name,
+    };
+  }
+
+  /** Every organization a user API key reaches. */
+  async listOrganizations(apiKey: string) {
+    const organizations: { id: string; name: string }[] = [];
+    let cursor: string | undefined;
+    // Ten pages of 50 is far beyond any real account; it stops a cursor that never ends.
+    for (let index = 0; index < 10; index += 1) {
+      const page = organizationPage.parse(
+        await this.request("/api/v3.1/org/list", {
+          headers: { "x-user-api-key": apiKey },
+          query: { limit: "50", cursor },
+        }),
+      );
+      organizations.push(...page.organizations.map(({ id, name }) => ({ id, name })));
+      if (!page.next_cursor) break;
+      cursor = page.next_cursor;
+    }
+    return organizations;
+  }
+
+  /** The organization's personal ("For You") project, which Composio creates if missing. */
+  async resolveConsumerProject(apiKey: string, orgId: string) {
     const consumer = consumerProject.parse(
       await this.request("/api/v3.1/org/consumer/project/resolve", {
         method: "POST",
         headers: { "x-user-api-key": apiKey, "x-org-id": orgId },
       }),
     );
-    return {
-      scope: {
-        apiKey,
-        orgId,
-        projectId: consumer.project_nano_id,
-        consumerUserId: consumer.consumer_user_id,
-      },
-      email: info.org_member.email,
-      organization: info.project.org.name,
-    };
+    return { projectId: consumer.project_nano_id, consumerUserId: consumer.consumer_user_id };
   }
 
   listConnectedAccounts(scope: AccountScope) {

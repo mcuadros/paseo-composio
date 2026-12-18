@@ -1,4 +1,4 @@
-import type { PluginTheme } from "@getpaseo/plugin";
+import type { PluginTheme, RpcOutput } from "@getpaseo/plugin";
 import {
   useRpc,
   type PluginClientContext,
@@ -14,6 +14,7 @@ import {
   callDetails,
   callKind,
   callVersion,
+  callOrg,
   describeCall,
   describeDetail,
   formatPayload,
@@ -57,6 +58,7 @@ export function addComposioCalls(client: PluginClientContext) {
 // One index per fetched catalog, shared by every row.
 const indexes = new WeakMap<object, ToolkitIndex>();
 const emptyIndex = new ToolkitIndex([]);
+const noOrgs: RpcOutput<typeof rpc.toolkits>["orgs"] = [];
 
 function useToolkitIndex() {
   const listToolkits = useRpc(rpc.toolkits);
@@ -67,13 +69,13 @@ function useToolkitIndex() {
     gcTime: Infinity,
     retry: 1,
   });
-  if (!data) return emptyIndex;
+  if (!data) return { index: emptyIndex, orgs: noOrgs };
   let index = indexes.get(data);
   if (!index) {
     index = new ToolkitIndex(data.toolkits);
     indexes.set(data, index);
   }
-  return index;
+  return { index, orgs: data.orgs };
 }
 
 /**
@@ -200,7 +202,7 @@ interface Shared {
 
 function ComposioCallRow({ item, theme, layout }: PluginTimelineItemProps<CallData>) {
   const call = item.data;
-  const index = useToolkitIndex();
+  const { index, orgs } = useToolkitIndex();
   const styles = stylesFor(theme);
   const [expanded, setExpanded] = useState(false);
   const grouped = isGrouped(call);
@@ -211,7 +213,7 @@ function ComposioCallRow({ item, theme, layout }: PluginTimelineItemProps<CallDa
       <View style={styles.container}>
         <Badge
           {...shared}
-          view={describeCall(call, index)}
+          view={describeCall(call, index, callOrg(call, orgs))}
           // A group's failed child carries the warning; the group keeps its logos.
           status={grouped && call.status === "failed" ? "completed" : call.status}
           expanded={expanded}

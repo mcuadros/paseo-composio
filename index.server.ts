@@ -5,14 +5,25 @@ import { AppCatalog } from "./server/apps";
 import { ComposioApi } from "./server/composio-api";
 import { CredentialStore, defaultCredentialsPath, type Credentials } from "./server/credentials";
 import { BrowserLogin } from "./server/login";
+import { OrgDirectory, orgEntries, orgScope, signedInAccount } from "./server/orgs";
 import * as rpc from "./shared/composio";
+import type { OrgSettings } from "./shared/orgs";
+
+// Organizations refresh with the apps: on this schedule, as app commands do, and on the app list.
+const orgRefreshMs = 10 * 60_000;
 
 export default function contribute(server: PluginServerContext) {
   const api = new ComposioApi();
   const store = new CredentialStore(defaultCredentialsPath());
   const login = new BrowserLogin(api, store, `Paseo on ${hostname()}`);
   const catalog = new AppCatalog(api);
+  const directory = new OrgDirectory(api, store);
   const settings = server.registerSettings(rpc.agentSettings);
+
+  async function orgSettings(): Promise<OrgSettings> {
+    const current = await settings.read();
+    return current.status === "ready" ? current.values : { orgs: {}, primaryOrg: null };
+  }
 
   async function status() {
     const credentials = await store.read();
@@ -59,14 +70,7 @@ export default function contribute(server: PluginServerContext) {
       await api.verifyConsumerKey(key);
       credentials = { kind: "consumer_key", key };
     } else {
-      const resolved = await api.resolveAccount(key);
-      credentials = {
-        kind: "account",
-        source: "key",
-        ...resolved.scope,
-        email: resolved.email,
-        organization: resolved.organization,
-      };
+      credentials = await signedInAccount(api, key, "key");
     }
     login.cancel();
     await store.write(credentials);
@@ -83,17 +87,57 @@ export default function contribute(server: PluginServerContext) {
     return status();
   });
 
-  server.handle(rpc.apps, async () => ({ apps: await catalog.list(await account()) }));
+  server.handle(rpc.apps, async () => {
+    await directory.refresh();
+    const credentials = await account();
+    const entries = orgEntries(credentials, await orgSettings());
+    const orgs = await Promise.all(
+      entries.map(async (org) => {
+        const view = { id: org.id, slug: org.slug, name: org.name, default: org.default };
+        if (!org.use) return { ...view, apps: [], error: null };
+        try {
+          return { ...view, apps: await catalog.list(orgScope(credentials, org)), error: null };
+        } catch (error) {
+          return { ...view, apps: [], error: (error as Error).message };
+        }
+      }),
+    );
+    return { orgs };
+  });
 
-  server.handle(rpc.tools, async ({ toolkit }) => ({
-    tools: await api.listTools(await account(), toolkit),
-  }));
+  server.handle(rpc.tools, async ({ toolkit, org }) => {
+    const credentials = await account();
+    const entry = orgEntries(credentials, await orgSettings()).find((item) => item.id === org);
+    return {
+      tools: await api.listTools(entry ? orgScope(credentials, entry) : credentials, toolkit),
+    };
+  });
 
   server.handle(rpc.toolkits, async () => {
     const credentials = await store.read();
     // A consumer key cannot list apps; tool rows then fall back to readable slugs.
+    if (credentials?.kind !== "account") return { toolkits: [], orgs: [] };
+    const used = orgEntries(credentials, await orgSettings()).filter((org) => org.use);
+    const lists = await Promise.allSettled(
+      used.map((org) => catalog.list(orgScope(credentials, org))),
+    );
+    // One organization failing leaves only its apps out; all failing keeps the client's commands.
+    if (lists.length > 0 && lists.every((list) => list.status === "rejected"))
+      throw (lists[0] as PromiseRejectedResult).reason;
+    const listed = used.map((org, position) => {
+      const list = lists[position]!;
+      if (list.status === "fulfilled") return { org, apps: list.value };
+      console.error(`Composio apps of ${org.name} not listed:`, (list.reason as Error).message);
+      return { org, apps: [] };
+    });
     return {
-      toolkits: credentials?.kind === "account" ? await catalog.catalog(credentials) : [],
+      toolkits: await catalog.catalog(credentials, listed.flatMap(({ apps }) => apps)),
+      orgs: listed.map(({ org, apps }) => ({
+        slug: org.slug,
+        name: org.name,
+        primary: org.primary,
+        apps: apps.map((app) => app.slug),
+      })),
     };
   });
 
@@ -103,7 +147,7 @@ export default function contribute(server: PluginServerContext) {
     const credentials = await store.read();
     if (!credentials) return;
     try {
-      return await withComposio(request, credentials, api);
+      return await withComposio(request, credentials, api, current.values);
     } catch (error) {
       // Composio being unreachable must not block agent creation.
       console.error("Composio was not added to the new agent:", (error as Error).message);
@@ -111,5 +155,12 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
-  return () => login.cancel();
+  void directory.refresh();
+  const timer = setInterval(() => void directory.refresh(), orgRefreshMs);
+  timer.unref?.();
+
+  return () => {
+    clearInterval(timer);
+    login.cancel();
+  };
 }

@@ -66,17 +66,30 @@ export const appView = z.object({
   ),
 });
 
+export const orgView = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  /** The account's default organization, which is the primary until the user picks another. */
+  default: z.boolean(),
+  /** Empty for an organization that is not in use. */
+  apps: z.array(appView),
+  error: z.string().nullable(),
+});
+
+/** Every organization the account reaches, the primary first. */
 export const apps = defineRpc({
   name: "composio.apps",
   input: empty,
-  output: z.object({ apps: z.array(appView) }),
+  output: z.object({ orgs: z.array(orgView) }),
 });
 
 export const toolkitSlug = z.string().regex(/^[a-z0-9_-]{1,100}$/u);
 
 export const tools = defineRpc({
   name: "composio.tools",
-  input: z.object({ toolkit: toolkitSlug }),
+  /** `org` is the organization id the app is connected in; the default organization without it. */
+  input: z.object({ toolkit: toolkitSlug, org: z.string().max(100).optional() }),
   output: z.object({
     tools: z.array(z.object({ slug: z.string(), name: z.string(), description: z.string() })),
   }),
@@ -89,16 +102,41 @@ export const toolkitView = z.object({
   connected: z.boolean(),
 });
 
-/** Every Composio app, for naming apps in tool calls. Empty without browser sign-in. */
+/** An organization in use, with the slugs of the apps connected in it. */
+export const usedOrgView = z.object({
+  slug: z.string(),
+  name: z.string(),
+  primary: z.boolean(),
+  apps: z.array(z.string()),
+});
+
+/**
+ * Every Composio app, for naming apps in tool calls, and the organizations in use, for app
+ * commands. Both are empty without browser sign-in.
+ */
 export const toolkits = defineRpc({
   name: "composio.toolkits",
   input: empty,
-  output: z.object({ toolkits: z.array(toolkitView) }),
+  output: z.object({ toolkits: z.array(toolkitView), orgs: z.array(usedOrgView) }),
 });
 
 export const agentSettings = defineSettings({
   id: "agents",
   scope: "host",
   version: 1,
-  schema: z.object({ addToNewAgents: z.boolean().default(true) }),
+  schema: z.object({
+    addToNewAgents: z.boolean().default(true),
+    /** Per organization id; an organization without an entry has both switches on. */
+    orgs: z
+      .record(
+        z.string(),
+        z.object({
+          use: z.boolean().default(true),
+          addToNewAgents: z.boolean().default(true),
+        }),
+      )
+      .default({}),
+    /** Null until the user picks one; the account's default organization is the primary. */
+    primaryOrg: z.string().nullable().default(null),
+  }),
 });

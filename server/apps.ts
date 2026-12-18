@@ -65,9 +65,12 @@ export class AppCatalog {
     );
   }
 
-  /** Every Composio app, connected ones marked. The full list is fetched at most once a day. */
-  async catalog(scope: AccountScope): Promise<ToolkitEntry[]> {
-    const [all, connected] = await Promise.all([this.everything(scope), this.list(scope)]);
+  /**
+   * Every Composio app, with the `connected` apps (from any organization) marked. The full list is
+   * fetched at most once a day.
+   */
+  async catalog(scope: AccountScope, connected: readonly AppSummary[]): Promise<ToolkitEntry[]> {
+    const all = await this.everything(scope);
     const entries = new Map<string, ToolkitEntry>();
     for (const toolkit of all) entries.set(toolkit.slug, { ...toolkit, connected: false });
     // Connected custom toolkits are missing from the public list, so connected apps add theirs.

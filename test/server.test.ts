@@ -20,8 +20,9 @@ const account = {
   source: "browser",
   ...scope,
   email: "ada@example.com",
-  organization: "Example",
+  organization: "Acme",
 } satisfies Credentials;
+const acme = { id: "ok_org", name: "Acme", projectId: "pr_consumer", consumerUserId: "consumer-1" };
 
 let directory: string;
 let store: CredentialStore;
@@ -84,6 +85,10 @@ describe("browser sign-in", () => {
         email: account.email,
         organization: account.organization,
       }),
+      listOrganizations: async () => [{ id: scope.orgId, name: account.organization }],
+      resolveConsumerProject: async () => {
+        throw new ComposioError(500, "Unexpected consumer project lookup");
+      },
       revokeUserKey: async (apiKey: string) => {
         revoked.push(apiKey);
       },
@@ -101,7 +106,7 @@ describe("browser sign-in", () => {
     await poll();
     assert.deepEqual(saved, []);
     await poll();
-    assert.deepEqual(saved, [account]);
+    assert.deepEqual(saved, [{ ...account, orgs: [acme] }]);
     assert.deepEqual(login.view(), { login: null, loginError: null });
   });
 
@@ -112,7 +117,7 @@ describe("browser sign-in", () => {
     await poll();
     assert.notEqual(login.view().login, null);
     await poll();
-    assert.deepEqual(saved, [account]);
+    assert.deepEqual(saved, [{ ...account, orgs: [acme] }]);
   });
 
   test("revokes a linked key it cannot resolve and reports the failure", async () => {
@@ -260,12 +265,14 @@ describe("app catalog", () => {
     try {
       // Without the public list, connected apps still resolve.
       assert.deepEqual(
-        (await catalog.catalog(scope)).map((entry) => entry.slug).sort(),
+        (await catalog.catalog(scope, await catalog.list(scope)))
+          .map((entry) => entry.slug)
+          .sort(),
         ["custom_1", "gmail"],
       );
       failing = false;
-      const entries = await catalog.catalog(scope);
-      await catalog.catalog(scope);
+      const entries = await catalog.catalog(scope, await catalog.list(scope));
+      await catalog.catalog(scope, []);
       assert.equal(listed, 2);
       assert.deepEqual(entries, [
         { slug: "gmail", name: "Gmail", logo: null, connected: true },

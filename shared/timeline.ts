@@ -10,6 +10,8 @@ const payload = z.custom<PluginTimelineData>();
 export const callData = z.object({
   /** Composio meta tool without its prefix, such as `MULTI_EXECUTE_TOOL`. */
   tool: z.string(),
+  /** The MCP server the call went to, such as `composio` or `composio_globex`. */
+  server: z.string().optional(),
   /** App tools the call runs or reads, in call order, such as `GMAIL_SEND_EMAIL`. */
   toolSlugs: z.array(z.string()),
   /** Apps the call names directly, in call order, such as `gmail`. */
@@ -32,7 +34,8 @@ export interface ToolCallLike {
 }
 
 // Claude: mcp__composio__COMPOSIO_X. Codex: paseo_composio.COMPOSIO_X or composio.COMPOSIO_X.
-const namePattern = /composio(?:__|[._])COMPOSIO_([A-Z][A-Z_]*)$/;
+// Organizations other than the primary add their slug: mcp__composio_globex__COMPOSIO_X.
+const namePattern = /((?:paseo_)?composio(?:_[a-z][a-z0-9]*)?)(?:__|[._])COMPOSIO_([A-Z][A-Z_]*)$/;
 
 const text = z.string().min(1);
 const optionalText = text.optional().catch(undefined);
@@ -79,12 +82,18 @@ const connectionActions: Record<string, string> = {
 
 /** Recognizes a Composio MCP call; anything else stays with Paseo's own tool row. */
 export function parseCall(item: ToolCallLike): CallData | undefined {
-  const tool = namePattern.exec(item.name)?.[1];
-  if (!tool) return undefined;
+  const match = namePattern.exec(item.name);
+  const tool = match?.[2];
+  if (!match || !tool) return undefined;
   const input = parseJsonText(item.detail.type === "unknown" ? item.detail.input : undefined);
   const output = item.detail.type === "unknown" ? item.detail.output : undefined;
+  // A server whose name only ends in `composio`, such as another connector's, names no org.
+  const before = item.name.slice(0, match.index);
   const call: CallData = {
     tool,
+    ...(before === "" || before.endsWith("__") || before.endsWith(".")
+      ? { server: match[1]! }
+      : {}),
     toolSlugs: [],
     toolkits: [],
     action: null,
@@ -201,7 +210,27 @@ export function isGrouped(call: CallData) {
         (call.tool === "MULTI_EXECUTE_TOOL" || call.tool === "GET_TOOL_SCHEMAS");
 }
 
-export function describeCall(call: CallData, index: ToolkitIndex): RowView {
+/** The organization slug a server name carries; null for the primary's plain name. */
+export function serverOrg(server: string): string | null {
+  return /^(?:paseo_)?composio_([a-z][a-z0-9]*)$/.exec(server)?.[1] ?? null;
+}
+
+/** With several organizations in use, the name of the one a call went to. */
+export function callOrg(
+  call: Pick<CallData, "server">,
+  orgs: readonly { slug: string; name: string; primary: boolean }[],
+): string | null {
+  if (orgs.length <= 1 || !call.server) return null;
+  const slug = serverOrg(call.server);
+  return orgs.find((org) => (slug ? org.slug === slug : org.primary))?.name ?? null;
+}
+
+export function describeCall(call: CallData, index: ToolkitIndex, org?: string | null): RowView {
+  const view = describeApps(call, index);
+  return org ? { ...view, label: `${view.label} · ${org}` } : view;
+}
+
+function describeApps(call: CallData, index: ToolkitIndex): RowView {
   const apps = new Map<string, ToolkitEntry>();
   const actions = new Set<string>();
   for (const slug of call.toolkits) {

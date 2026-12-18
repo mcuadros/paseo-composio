@@ -18,16 +18,18 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Image, ScrollView, View } from "react-native";
 import * as rpc from "../shared/composio";
+import { orgChoice, primaryOrgId } from "../shared/orgs";
 import { refreshAppCommands } from "./commands";
 import { toolkitsKey } from "./timeline";
 import { ToolsModal } from "./tools";
 
 type Status = RpcOutput<typeof rpc.status>;
 type Connection = NonNullable<Status["connection"]>;
-type App = RpcOutput<typeof rpc.apps>["apps"][number];
+type Org = RpcOutput<typeof rpc.apps>["orgs"][number];
+type App = Org["apps"][number];
 
 const statusKey = ["composio", "status"];
 const appsKey = ["composio", "apps"];
@@ -267,7 +269,7 @@ function Connected({
         </SettingsCard>
       </SettingsSection>
       {account ? (
-        <Apps {...props} />
+        <Orgs {...props} />
       ) : (
         <SettingsSection title="Apps">
           <SettingsCard>
@@ -282,57 +284,203 @@ function Connected({
   );
 }
 
-function Apps(props: PluginSurfaceProps) {
+/** The account's apps; with several organizations, one section per organization. */
+function Orgs(props: PluginSurfaceProps) {
+  const settings = useSettings(rpc.agentSettings);
   const listApps = useRpc(rpc.apps);
   const apps = useQuery({ queryKey: appsKey, queryFn: () => listApps({}) });
-  const [selected, setSelected] = useState<App | null>(null);
+  const [selected, setSelected] = useState<{ app: App; org: string } | null>(null);
+  const onTools = (org: string) => (app: App) => setSelected({ app, org });
+  const orgs = apps.data?.orgs ?? [];
+  // A sole organization shows its switches too while one is off, so it can be turned back on.
+  const switches =
+    orgs.length > 1 ||
+    (settings.status === "ready" &&
+      orgs.some((org) => {
+        const choice = orgChoice(settings.values, org.id);
+        return !choice.use || !choice.addToNewAgents;
+      }));
   return (
     <>
-      <SettingsSection
-        title="Apps"
-        info="Apps you connected in Composio. Agents can connect another app when a task needs it."
-        trailing={<ExternalLink href={dashboardUrl}>Manage</ExternalLink>}
-      >
-        <SettingsCard>
-          {apps.isPending ? (
-            <SettingsRow label="Loading apps..." />
-          ) : apps.isError ? (
-            <SettingsAction
-              label="Unable to load apps"
-              error={apps.error.message}
-              actionLabel="Retry"
-              onPress={() => void apps.refetch()}
-            />
-          ) : apps.data.apps.length === 0 ? (
-            <SettingsRow
-              label="No apps connected yet"
-              hint="Agents ask you to connect an app when a task needs it"
-            />
-          ) : (
-            apps.data.apps.map((app) => (
-              <View key={app.slug} style={appRowStyle}>
-                <AppLogo app={app} theme={props.theme} />
-                <View style={appActionStyle}>
-                  <SettingsAction
-                    label={app.name}
-                    hint={appHint(app)}
-                    error={
-                      app.accounts.some((account) => account.status === "ACTIVE")
-                        ? undefined
-                        : "Expired. Reconnect it in Composio"
-                    }
-                    actionLabel="Tools"
-                    onPress={() => setSelected(app)}
-                  />
-                </View>
-              </View>
-            ))
-          )}
-        </SettingsCard>
-      </SettingsSection>
-      {selected ? <ToolsModal {...props} app={selected} onClose={() => setSelected(null)} /> : null}
+      {apps.isPending ? (
+        <AppsSection>
+          <SettingsRow label="Loading apps..." />
+        </AppsSection>
+      ) : apps.isError ? (
+        <AppsSection>
+          <SettingsAction
+            label="Unable to load apps"
+            error={apps.error.message}
+            actionLabel="Retry"
+            onPress={() => void apps.refetch()}
+          />
+        </AppsSection>
+      ) : switches ? (
+        <OrgSections
+          {...props}
+          orgs={orgs}
+          onRetry={() => void apps.refetch()}
+          onTools={onTools}
+        />
+      ) : (
+        <AppsSection>
+          <AppRows
+            {...props}
+            org={orgs[0] ?? null}
+            onRetry={() => void apps.refetch()}
+            onTools={onTools(orgs[0]?.id ?? "")}
+          />
+        </AppsSection>
+      )}
+      {selected ? (
+        <ToolsModal {...props} {...selected} onClose={() => setSelected(null)} />
+      ) : null}
     </>
   );
+}
+
+function AppsSection({ title = "Apps", children }: { title?: string; children: ReactNode }) {
+  return (
+    <SettingsSection
+      title={title}
+      info="Apps you connected in Composio. Agents can connect another app when a task needs it."
+      trailing={<ExternalLink href={dashboardUrl}>Manage</ExternalLink>}
+    >
+      <SettingsCard>{children}</SettingsCard>
+    </SettingsSection>
+  );
+}
+
+/** Each organization's switches and apps, the primary first. */
+function OrgSections({
+  orgs,
+  onRetry,
+  onTools,
+  ...props
+}: PluginSurfaceProps & {
+  orgs: Org[];
+  onRetry(): void;
+  onTools(org: string): (app: App) => void;
+}) {
+  const settings = useSettings(rpc.agentSettings);
+  const queryClient = useQueryClient();
+  if (settings.status !== "ready")
+    return (
+      <AppsSection>
+        <SettingsRow
+          label="Organizations"
+          hint={settings.status === "loading" ? "Loading..." : undefined}
+          error={settings.status === "loading" ? undefined : settings.error}
+        />
+      </AppsSection>
+    );
+  const { values, revision } = settings;
+  const primary = primaryOrgId(orgs, orgs.find((org) => org.default)?.id ?? "", values);
+  async function save(next: typeof values) {
+    await settings.save(next, revision);
+    // Organizations in use decide the app list and the app commands.
+    void queryClient.invalidateQueries({ queryKey: appsKey });
+    void queryClient.invalidateQueries({ queryKey: toolkitsKey });
+    refreshAppCommands();
+  }
+  function choose(org: Org, change: Partial<ReturnType<typeof orgChoice>>) {
+    const choice = { ...orgChoice(values, org.id), ...change };
+    void save({ ...values, orgs: { ...values.orgs, [org.id]: choice } });
+  }
+  const sorted = [...orgs].sort(
+    (left, right) => Number(right.id === primary) - Number(left.id === primary),
+  );
+  return sorted.map((org) => {
+    const choice = orgChoice(values, org.id);
+    const isPrimary = org.id === primary;
+    return (
+      <AppsSection key={org.id} title={isPrimary ? `${org.name} · Primary` : org.name}>
+        <SettingsSwitch
+          label="Use"
+          hint={
+            isPrimary
+              ? "The primary organization's apps are /<app> commands"
+              : `Lists its apps as /${org.slug}-<app> commands`
+          }
+          value={choice.use}
+          // Pick another primary before turning this one off.
+          disabled={settings.saving || isPrimary}
+          error={settings.saveError}
+          onValueChange={(use) => choose(org, { use })}
+        />
+        <SettingsSwitch
+          label="Add to new agents"
+          hint={
+            isPrimary
+              ? "New agents get this organization's tools"
+              : `New agents get this organization's tools as composio_${org.slug}`
+          }
+          value={choice.use && choice.addToNewAgents}
+          disabled={settings.saving || !choice.use}
+          onValueChange={(addToNewAgents) => choose(org, { addToNewAgents })}
+        />
+        {!isPrimary && choice.use ? (
+          <SettingsAction
+            label="Primary"
+            hint="Its apps keep /<app> commands and agents see it as composio"
+            actionLabel="Make primary"
+            disabled={settings.saving}
+            onPress={() => void save({ ...values, primaryOrg: org.id })}
+          />
+        ) : null}
+        {choice.use ? (
+          <AppRows
+            {...props}
+            org={org}
+            onRetry={onRetry}
+            onTools={onTools(org.id)}
+          />
+        ) : null}
+      </AppsSection>
+    );
+  });
+}
+
+function AppRows({
+  org,
+  theme,
+  onRetry,
+  onTools,
+}: PluginSurfaceProps & { org: Org | null; onRetry(): void; onTools(app: App): void }) {
+  if (org?.error)
+    return (
+      <SettingsAction
+        label="Unable to load apps"
+        error={org.error}
+        actionLabel="Retry"
+        onPress={onRetry}
+      />
+    );
+  if (!org || org.apps.length === 0)
+    return (
+      <SettingsRow
+        label="No apps connected yet"
+        hint="Agents ask you to connect an app when a task needs it"
+      />
+    );
+  return org.apps.map((app) => (
+    <View key={app.slug} style={appRowStyle}>
+      <AppLogo app={app} theme={theme} />
+      <View style={appActionStyle}>
+        <SettingsAction
+          label={app.name}
+          hint={appHint(app)}
+          error={
+            app.accounts.some((account) => account.status === "ACTIVE")
+              ? undefined
+              : "Expired. Reconnect it in Composio"
+          }
+          actionLabel="Tools"
+          onPress={() => onTools(app)}
+        />
+      </View>
+    </View>
+  ));
 }
 
 // SettingsAction has no leading slot; its row supplies the 16px inset after the logo.

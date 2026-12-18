@@ -6,18 +6,19 @@ import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import * as rpc from "../shared/composio";
 
-type App = RpcOutput<typeof rpc.apps>["apps"][number];
+type App = RpcOutput<typeof rpc.apps>["orgs"][number]["apps"][number];
 
 /** Every tool of one connected app, searchable, in Paseo's adaptive modal. */
 export function ToolsModal({
   app,
+  org,
   theme,
   onClose,
-}: PluginSurfaceProps & { app: App; onClose(): void }) {
+}: PluginSurfaceProps & { app: App; org: string; onClose(): void }) {
   const listTools = useRpc(rpc.tools);
   const tools = useQuery({
-    queryKey: ["composio", "tools", app.slug],
-    queryFn: () => listTools({ toolkit: app.slug }),
+    queryKey: ["composio", "tools", org, app.slug],
+    queryFn: () => listTools({ toolkit: app.slug, org }),
     staleTime: 10 * 60_000,
   });
   const [search, setSearch] = useState("");

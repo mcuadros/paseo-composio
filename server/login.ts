@@ -1,5 +1,6 @@
 import type { ComposioApi } from "./composio-api";
 import type { CredentialStore } from "./credentials";
+import { signedInAccount } from "./orgs";
 
 interface PendingLogin {
   id: string;
@@ -20,7 +21,12 @@ export class BrowserLogin {
   constructor(
     private readonly api: Pick<
       ComposioApi,
-      "createLoginSession" | "readLoginSession" | "resolveAccount" | "revokeUserKey"
+      | "createLoginSession"
+      | "readLoginSession"
+      | "resolveAccount"
+      | "listOrganizations"
+      | "resolveConsumerProject"
+      | "revokeUserKey"
     >,
     private readonly store: Pick<CredentialStore, "write">,
     private readonly source: string,
@@ -84,14 +90,7 @@ export class BrowserLogin {
     }
     this.pending = null;
     try {
-      const account = await this.api.resolveAccount(apiKey);
-      await this.store.write({
-        kind: "account",
-        source: "browser",
-        ...account.scope,
-        email: account.email,
-        organization: account.organization,
-      });
+      await this.store.write(await signedInAccount(this.api, apiKey, "browser"));
     } catch (error) {
       this.error = `Unable to finish sign-in: ${(error as Error).message}`;
       // The key is unusable without its account; do not leave it valid.

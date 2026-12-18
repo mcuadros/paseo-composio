@@ -32,12 +32,16 @@ paseo plugin reload composio
 | `server/composio-api.ts` | Daemon  | Composio REST and MCP calls                                     |
 | `server/login.ts`        | Daemon  | Browser sign-in through Composio's CLI session flow             |
 | `server/credentials.ts`  | Daemon  | `<PASEO_HOME>/plugin-data/composio/credentials.json`, mode 0600 |
-| `server/agents.ts`       | Daemon  | MCP server for new agents                                       |
-| `shared/composio.ts`     | Both    | RPC contracts and the host-scoped **Add to new agents** setting |
+| `server/orgs.ts`         | Daemon  | Organization discovery and the organizations a new agent gets   |
+| `server/agents.ts`       | Daemon  | MCP servers for new agents, one per organization                |
+| `shared/composio.ts`     | Both    | RPC contracts and the host's agent and organization settings    |
+| `shared/orgs.ts`         | Both    | Organization slugs, switches, and the primary organization      |
 | `shared/timeline.ts`     | Both    | Recognizes Composio tool calls and resolves tool slugs to apps  |
 | `shared/commands.ts`     | Both    | One slash command per connected app, and the mention instruction |
 
-Browser sign-in uses the same session flow as `composio login`: the daemon creates a session at `backend.composio.dev`, the user approves it at `dashboard.composio.dev`, and the daemon polls until Composio returns a user API key. The plugin resolves the organization's consumer project and lists connected accounts there. Each new agent gets a separate tool router session in that project.
+Browser sign-in uses the same session flow as `composio login`: the daemon creates a session at `backend.composio.dev`, the user approves it at `dashboard.composio.dev`, and the daemon polls until Composio returns a user API key. A user API key reaches every organization its user belongs to: the plugin lists them through `/api/v3.1/org/list`, resolves each one's consumer project, and lists connected accounts there. It stores the list with the credentials and refreshes it when the daemon starts, every 10 minutes, and when the Composio screen lists apps; credentials saved before organizations read as the account's default organization alone until then. Each new agent gets a separate tool router session in each organization it gets.
+
+Organizations are named by a slug from their name, up to 12 letters and digits (`Globex Corp` is `globexcorp`), numbered when two collide. The primary organization's server is `composio` (`paseo_composio` for Codex) and its apps are `/<app>`; another organization's server is `composio_<slug>` (`paseo_composio_<slug>`) and its apps are `/<slug>-<app>`, or `/<slug>-<toolkit slug>` where that name is already the primary's. With one organization in use, servers, commands, and the agent instruction are the same as before organizations.
 
 Chat rows resolve a tool slug such as `GOOGLECALENDAR_EVENTS_LIST` to its app by the longest known app prefix, trying connected apps first. The daemon fetches Composio's full app list at most once a day and the app caches the catalog for an hour, so rows cost no network requests after the first.
 
