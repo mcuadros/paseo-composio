@@ -28,12 +28,13 @@ paseo plugin reload composio
 | ------------------------ | ------- | --------------------------------------------------------------- |
 | `index.client.tsx`       | App     | Sidebar header item, screens, and chat timeline rows            |
 | `client/`                | App     | Composio page, tools modal, and Composio tool-call rows         |
-| `index.server.ts`        | Daemon  | RPC handlers and the `agent.create` hook                        |
+| `index.server.ts`        | Daemon  | RPC handlers and the agent create and open hooks                |
 | `server/composio-api.ts` | Daemon  | Composio REST and MCP calls                                     |
 | `server/login.ts`        | Daemon  | Browser sign-in through Composio's CLI session flow             |
 | `server/credentials.ts`  | Daemon  | `<PASEO_HOME>/plugin-data/composio/credentials.json`, mode 0600 |
 | `server/orgs.ts`         | Daemon  | Organization discovery and the organizations a new agent gets   |
 | `server/agents.ts`       | Daemon  | MCP servers for new agents, one per organization                |
+| `server/opened.ts`       | Daemon  | The organizations an existing agent lacks, added when it opens  |
 | `shared/composio.ts`     | Both    | RPC contracts and the host's agent and organization settings    |
 | `shared/orgs.ts`         | Both    | Organization slugs, switches, and the primary organization      |
 | `shared/timeline.ts`     | Both    | Recognizes Composio tool calls and resolves tool slugs to apps  |

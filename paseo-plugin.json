@@ -11,6 +11,6 @@
     "assets/screenshot-mobile.png"
   ],
   "requirements": {
-    "paseo": ">=0.11.0"
+    "paseo": ">=0.16.0"
   }
 }

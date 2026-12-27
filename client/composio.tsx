@@ -250,8 +250,8 @@ function Connected({
           />
           {settings.status === "ready" ? (
             <SettingsSwitch
-              label="Add to new agents"
-              hint="New agents on this host get Composio's MCP tools"
+              label="Add to agents"
+              hint="Agents on this host get Composio's MCP tools, existing ones when they open"
               value={settings.values.addToNewAgents}
               disabled={settings.saving}
               error={settings.saveError}
@@ -261,7 +261,7 @@ function Connected({
             />
           ) : (
             <SettingsRow
-              label="Add to new agents"
+              label="Add to agents"
               hint={settings.status === "loading" ? "Loading..." : undefined}
               error={settings.status === "loading" ? undefined : settings.error}
             />
@@ -409,11 +409,11 @@ function OrgSections({
           onValueChange={(use) => choose(org, { use })}
         />
         <SettingsSwitch
-          label="Add to new agents"
+          label="Add to agents"
           hint={
             isPrimary
-              ? "New agents get this organization's tools"
-              : `New agents get this organization's tools as composio_${org.slug}`
+              ? "Agents get this organization's tools"
+              : `Agents get this organization's tools as composio_${org.slug}`
           }
           value={choice.use && choice.addToNewAgents}
           disabled={settings.saving || !choice.use}
