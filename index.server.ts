@@ -5,12 +5,14 @@ import { AppCatalog } from "./server/apps";
 import { ComposioApi } from "./server/composio-api";
 import { CredentialStore, defaultCredentialsPath, type Credentials } from "./server/credentials";
 import { BrowserLogin } from "./server/login";
+import { OpenedSessions, withComposioOnOpen, within } from "./server/opened";
 import { OrgDirectory, orgEntries, orgScope, signedInAccount } from "./server/orgs";
 import * as rpc from "./shared/composio";
 import type { OrgSettings } from "./shared/orgs";
 
 // Organizations refresh with the apps: on this schedule, as app commands do, and on the app list.
 const orgRefreshMs = 10 * 60_000;
+const openTimeoutMs = 8_000;
 
 export default function contribute(server: PluginServerContext) {
   const api = new ComposioApi();
@@ -18,6 +20,7 @@ export default function contribute(server: PluginServerContext) {
   const login = new BrowserLogin(api, store, `Paseo on ${hostname()}`);
   const catalog = new AppCatalog(api);
   const directory = new OrgDirectory(api, store);
+  const sessions = new OpenedSessions();
   const settings = server.registerSettings(rpc.agentSettings);
 
   async function orgSettings(): Promise<OrgSettings> {
@@ -151,6 +154,27 @@ export default function contribute(server: PluginServerContext) {
     } catch (error) {
       // Composio being unreachable must not block agent creation.
       console.error("Composio was not added to the new agent:", (error as Error).message);
+      return undefined;
+    }
+  });
+
+  // Agents that existed before the sign-in, or before an organization, get it when they open.
+  server.before("agent.session_open", async ({ request }) => {
+    try {
+      const current = await settings.read();
+      if (current.status !== "ready" || !current.values.addToNewAgents) return;
+      const credentials = await store.read();
+      if (!credentials) return;
+      return await within(
+        openTimeoutMs,
+        withComposioOnOpen(request, credentials, current.values, { api, sessions }),
+      );
+    } catch (error) {
+      // An error here would keep the agent from opening.
+      console.error(
+        `Composio was not added to agent ${request.agentId}:`,
+        (error as Error).message,
+      );
       return undefined;
     }
   });
